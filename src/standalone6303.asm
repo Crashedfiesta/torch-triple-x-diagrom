@@ -1,9 +1,9 @@
-        .module torchdiag_v10_crtc
+        .module torchdiag_v121_databus
         .hd6303
         .area CODE (ABS)
         .org 0xC000
 
-        ; --- TorchDiagROM v1.0 colour configuration ---
+        ; --- TorchDiagROM v1.2.1 colour configuration ---
         ; Physical palette uses inverted RGB332 (see video.c).
         ; Colour 0 = background; colour 3 = font renderer foreground.
         ; Green $41 -> RGB #B6FFAA in the emulator's RGB332 conversion.
@@ -22,16 +22,15 @@ PAL_UNUSED     .equ 0xFF       ; other two indices black
 ; VRAM decay model on repeated reads of this address.
 ;
 ; Direct-page HD6303 internal RAM used here:
-; $40 bank, $41 failure flag, $42:$43 failed SP address,
-; $44 actual, $45 expected, $46:$47 scratch address, $48 mode.
-; $49:$4A VRAM destination, $4B:$4C ROM source; $4E page count.
-; $4D last observed 68010 progress counter (VRAM physical $0302).
+; $80 bank, $81 failure flag, $82:$83 failed SP address,
+; $84 actual, $85 expected, $86:$87 scratch address, $88 mode.
+; $89:$8A VRAM destination, $8B:$8C ROM source; $8E page count.
+; $8D last observed 68010 progress counter (VRAM physical $0302).
 ;
 ; Speaker uses P2.1 DDR and timer output compare exactly as v0.0.2.
 
 reset:
         sei
-        lds     #0x00A9
 
         ldaa    #0x1A
         staa    *0x02           ; P1 latch, 68010 held in reset, bank 0
@@ -40,17 +39,134 @@ reset:
         ldaa    #0x1A
         staa    *0x02
 
+        ; Match original Caretaker P2 / timer initialisation.
+        .byte   0x7F,0x00,0x03  ; CLR $0003 (extended)
+        ldaa    #0x12
+        staa    *0x01           ; P2.1 and P2.4 outputs
+        .byte   0x7F,0x00,0x03  ; CLR $0003 (extended)
         ldaa    #0x02
-        staa    *0x01           ; P2.1 output enables speaker
-        clra
-        staa    *0x08           ; Timer status/control
+        staa    *0x08           ; Timer control, match Caretaker
 
-        .byte   0x7F,0x00,0x41  ; CLR $0041 (extended)           ; Failure flag = 0
-        .byte   0x7F,0x00,0x40  ; CLR $0040 (extended)           ; Bank 0
+        ; v1.1.2: no stack, subroutine calls or RAM scratch until POST passes.
+        ; Test all 128 internal RAM bytes, including the future stack.
+        ldab    #0x00
+        ldx     #0x0080
+ir_fill0:
+        stab    0,x
+        inx
+        cpx     #0x0100
+        bne     ir_fill0
+        ldx     #0x0080
+ir_check0:
+        cmpb    0,x
+        beq     ir_ok0
+        jmp     intram_failed
+ir_ok0:
+        inx
+        cpx     #0x0100
+        bne     ir_check0
+        ldab    #0xFF
+        ldx     #0x0080
+ir_fill1:
+        stab    0,x
+        inx
+        cpx     #0x0100
+        bne     ir_fill1
+        ldx     #0x0080
+ir_check1:
+        cmpb    0,x
+        beq     ir_ok1
+        jmp     intram_failed
+ir_ok1:
+        inx
+        cpx     #0x0100
+        bne     ir_check1
+        ldab    #0x55
+        ldx     #0x0080
+ir_fill2:
+        stab    0,x
+        inx
+        cpx     #0x0100
+        bne     ir_fill2
+        ldx     #0x0080
+ir_check2:
+        cmpb    0,x
+        beq     ir_ok2
+        jmp     intram_failed
+ir_ok2:
+        inx
+        cpx     #0x0100
+        bne     ir_check2
+        ldab    #0xAA
+        ldx     #0x0080
+ir_fill3:
+        stab    0,x
+        inx
+        cpx     #0x0100
+        bne     ir_fill3
+        ldx     #0x0080
+ir_check3:
+        cmpb    0,x
+        beq     ir_ok3
+        jmp     intram_failed
+ir_ok3:
+        inx
+        cpx     #0x0100
+        bne     ir_check3
+        ; Unique address-dependent pattern (and its complement).
+        ldx     #0x0080
+        ldaa    #0x80
+ir_addr_fill0:
+        staa    0,x
+        inca
+        inx
+        cpx     #0x0100
+        bne     ir_addr_fill0
+        ldx     #0x0080
+        ldaa    #0x80
+ir_addr_check0:
+        cmpa    0,x
+        beq     ir_addr_ok0
+        jmp     intram_failed
+ir_addr_ok0:
+        inca
+        inx
+        cpx     #0x0100
+        bne     ir_addr_check0
+        ; Unique address-dependent pattern (and its complement).
+        ldx     #0x0080
+        ldaa    #0x7F
+ir_addr_fill1:
+        staa    0,x
+        deca
+        inx
+        cpx     #0x0100
+        bne     ir_addr_fill1
+        ldx     #0x0080
+        ldaa    #0x7F
+ir_addr_check1:
+        cmpa    0,x
+        beq     ir_addr_ok1
+        jmp     intram_failed
+ir_addr_ok1:
+        deca
+        inx
+        cpx     #0x0100
+        bne     ir_addr_check1
+        ; Only now is it safe to use internal RAM for stack and variables.
+        lds     #0x00A9
+
+        ; v1.1.2: ONE short chirp announces internal RAM PASS.
+        ; Leave an unmistakable gap before starting the VRAM tests.
+        jsr     chirp
+        jsr     long_gap
+
+        .byte   0x7F,0x00,0x81  ; CLR $0081 (extended)           ; Failure flag = 0
+        .byte   0x7F,0x00,0x80  ; CLR $0080 (extended)           ; Bank 0
 
         ; Run full test on bank 0.
         jsr     test_bank
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     failed
 
         ; Leave bank 0 filled with A5; later verify bank independence.
@@ -58,27 +174,27 @@ reset:
         jsr     fill_bank
 
         ldaa    #0x01
-        staa    *0x40           ; Bank 1
+        staa    *0x80           ; Bank 1
         ldaa    #0x1E
         staa    *0x02           ; Bank 1; P1.3 remains set (host reset)
         jsr     test_bank
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     failed
 
         ; Leave bank 1 with 5A, distinctly different from bank 0.
         ldab    #0x5A
         jsr     fill_bank
         jsr     verify_bank
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     failed
 
         ; Go back and verify bank 0 was not affected by bank 1.
-        .byte   0x7F,0x00,0x40  ; CLR $0040 (extended)
+        .byte   0x7F,0x00,0x80  ; CLR $0080 (extended)
         ldaa    #0x1A
         staa    *0x02
         ldab    #0xA5
         jsr     verify_bank
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     failed
 
 passed:
@@ -140,36 +256,36 @@ stage2:
         ldaa    #0x1E              ; select bank 1, hold host reset
         staa    *0x02
         ldx     #0xD000            ; ROM source: assembled 68010 code
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x4000            ; bank 1 window -> physical $8000
-        stx     *0x49
+        stx     *0x89
         ldaa    #0x08              ; 8 pages = 2048 bytes
-        staa    *0x4E
+        staa    *0x8E
         jsr     copy_pages
 
         ldx     #0xD000
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x4000
-        stx     *0x49
+        stx     *0x89
         ldaa    #0x08
-        staa    *0x4E
+        staa    *0x8E
         jsr     verify_pages
 
         ; Original Torch font: 95 glyphs * 8 bytes = 760 bytes.
         ; Copy padded 768 bytes to physical VRAM $9000-$92FF.
         ldx     #0xD800
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x5000
-        stx     *0x49
+        stx     *0x89
         ldaa    #0x03
-        staa    *0x4E
+        staa    *0x8E
         jsr     copy_pages
         ldx     #0xD800
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x5000
-        stx     *0x49
+        stx     *0x89
         ldaa    #0x03
-        staa    *0x4E
+        staa    *0x8E
         jsr     verify_pages
 
         ; Reset vectors must be visible to the 68010 at physical $0000.
@@ -177,15 +293,15 @@ stage2:
         ldaa    #0x1A              ; bank 0, host STILL held reset
         staa    *0x02
         ldx     #0xDB00
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x4000
-        stx     *0x49
+        stx     *0x89
         ldab    #0x0C
         jsr     copy_bytes
         ldx     #0xDB00
-        stx     *0x4B
+        stx     *0x8B
         ldx     #0x4000
-        stx     *0x49
+        stx     *0x89
         ldab    #0x0C
         jsr     verify_bytes
 
@@ -235,7 +351,7 @@ host_ack:
         ; $4301 remains zero while the 68010 tests RAM.
         ; The delay while sounding the three chirps is ample for the
         ; tiny 68010 test in normal operation, but also poll safely.
-        .byte   0x7F,0x00,0x4D ; CLR $004D (extended), last progress
+        .byte   0x7F,0x00,0x8D ; CLR $008D (extended), last progress
         ldx     #0xFFFF
 wait_ram:
         ldaa    0x4301
@@ -248,9 +364,9 @@ wait_ram:
         ; The 1 MB test takes considerably longer than the old 4 KB
         ; test. A changing progress byte resets the timeout watchdog.
         ldaa    0x4302
-        cmpa    *0x4D
+        cmpa    *0x8D
         beq     ram_no_progress
-        staa    *0x4D
+        staa    *0x8D
         ldx     #0xFFFF
         bra     wait_ram
 ram_no_progress:
@@ -298,15 +414,15 @@ ram_timeout:
         jsr     long_gap
         bra     ram_timeout
 
-; ROM->VRAM copy: *$4B ROM source, *$49 window destination,
-; *$4E page count, selected bank is already set. 6303 executes ROM.
+; ROM->VRAM copy: *$8B ROM source, *$89 window destination,
+; *$8E page count, selected bank is already set. 6303 executes ROM.
 copy_pages:
 copy_page:
         ldab    #0x00            ; 256 iterations
         jsr     copy_bytes
-        ldaa    *0x4E
+        ldaa    *0x8E
         deca
-        staa    *0x4E
+        staa    *0x8E
         bne     copy_page
         rts
 
@@ -314,37 +430,37 @@ verify_pages:
 verify_page:
         ldab    #0x00            ; 256 iterations
         jsr     verify_bytes
-        ldaa    *0x4E
+        ldaa    *0x8E
         deca
-        staa    *0x4E
+        staa    *0x8E
         bne     verify_page
         rts
 
 copy_bytes:
 copy_byte:
-        ldx     *0x4B
+        ldx     *0x8B
         ldaa    0,x
         inx
-        stx     *0x4B
-        ldx     *0x49
+        stx     *0x8B
+        ldx     *0x89
         staa    0,x
         inx
-        stx     *0x49
+        stx     *0x89
         decb
         bne     copy_byte
         rts
 
 verify_bytes:
 verify_byte:
-        ldx     *0x4B
+        ldx     *0x8B
         ldaa    0,x
         inx
-        stx     *0x4B
-        ldx     *0x49
+        stx     *0x8B
+        ldx     *0x89
         cmpa    0,x
         bne     verify_bad
         inx
-        stx     *0x49
+        stx     *0x89
         decb
         bne     verify_byte
         rts
@@ -356,27 +472,27 @@ verify_bad:
 test_bank:
         ldab    #0x00
         jsr     run_pattern
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     tb_done
         ldab    #0xFF
         jsr     run_pattern
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     tb_done
         ldab    #0x55
         jsr     run_pattern
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     tb_done
         ldab    #0xAA
         jsr     run_pattern
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     tb_done
 
-        .byte   0x7F,0x00,0x48  ; CLR $0048 (extended)           ; Address high byte
+        .byte   0x7F,0x00,0x88  ; CLR $0088 (extended)           ; Address high byte
         jsr     address_pattern
-        .byte   0x7D,0x00,0x41  ; TST $0041 (extended)
+        .byte   0x7D,0x00,0x81  ; TST $0081 (extended)
         bne     tb_done
         ldaa    #0x01
-        staa    *0x48           ; Address low byte
+        staa    *0x88           ; Address low byte
         jsr     address_pattern
 tb_done:
         rts
@@ -408,25 +524,25 @@ vb_loop:
         rts
 
 data_failure:
-        stx     *0x42
-        stab    *0x45           ; expected
+        stx     *0x82
+        stab    *0x85           ; expected
         ldaa    0,x
-        staa    *0x44           ; actual
+        staa    *0x84           ; actual
         ldaa    #0x01
-        staa    *0x41
+        staa    *0x81
         rts
 
 ; Write the byte of the WINDOW ADDRESS to every location, then check
-; the full bank. Mode $48: 0 => high address byte, 1 => low byte.
+; the full bank. Mode $88: 0 => high address byte, 1 => low byte.
 ; Two different patterns help reveal address decoder aliasing.
 address_pattern:
         ldx     #0x4000
 ap_fill:
-        stx     *0x46
-        ldaa    *0x46
-        .byte   0x7D,0x00,0x48  ; TST $0048 (extended)
+        stx     *0x86
+        ldaa    *0x86
+        .byte   0x7D,0x00,0x88  ; TST $0088 (extended)
         beq     ap_fill_store
-        ldaa    *0x47
+        ldaa    *0x87
 ap_fill_store:
         staa    0,x
         inx
@@ -435,11 +551,11 @@ ap_fill_store:
 
         ldx     #0x4000
 ap_verify:
-        stx     *0x46
-        ldaa    *0x46
-        .byte   0x7D,0x00,0x48  ; TST $0048 (extended)
+        stx     *0x86
+        ldaa    *0x86
+        .byte   0x7D,0x00,0x88  ; TST $0088 (extended)
         beq     ap_compare
-        ldaa    *0x47
+        ldaa    *0x87
 ap_compare:
         cmpa    0,x
         bne     address_failure
@@ -449,12 +565,12 @@ ap_compare:
         rts
 
 address_failure:
-        stx     *0x42
-        staa    *0x45           ; expected address-dependent byte
+        stx     *0x82
+        staa    *0x85           ; expected address-dependent byte
         ldaa    0,x
-        staa    *0x44           ; actual
+        staa    *0x84           ; actual
         ldaa    #0x01
-        staa    *0x41
+        staa    *0x81
         rts
 
 ; --------------------------------------------------------------------
@@ -496,12 +612,81 @@ crtc_values:
         .byte   0x00            ; R14 Cursor high
         .byte   0x01            ; R15 Cursor low
 
-; Exactly the known-good v0.0.2 timer/speaker routines.
+; Internal RAM failure: SHORT, LONG, repeat. No stack or RAM accesses.
+; Inline the proven timer output-compare sequence; X is the tick count.
+; IRQs remain masked; host remains held in reset.
+intram_failed:
+        ldx     #0x00F0
+ir_beep_short:
+        ldaa    *0x08
+        anda    #0x1F           ; Keep control bits, not status flags
+        eora    #0x01           ; Toggle OLVL
+        staa    *0x08
+        ldaa    *0x08           ; Read TCSR before writing OCR to clear old OCF
+        ldd     *0x09           ; Read free-running counter
+        addd    #0x0800         ; Schedule next compare
+        std     *0x0B           ; Write OCR high then low
+ir_wait_short:
+        ldaa    *0x08
+        bita    #0x40           ; OCF (not input capture)
+        beq     ir_wait_short
+        dex
+        bne     ir_beep_short
+        ldx     #0x0140
+ir_beep_gap:
+        ldaa    *0x08
+        anda    #0x1E           ; Keep control bits; OLVL = 0
+        staa    *0x08
+        ldaa    *0x08           ; Read TCSR before writing OCR to clear old OCF
+        ldd     *0x09           ; Read free-running counter
+        addd    #0x0800         ; Schedule next compare
+        std     *0x0B           ; Write OCR high then low
+ir_wait_gap:
+        ldaa    *0x08
+        bita    #0x40           ; OCF (not input capture)
+        beq     ir_wait_gap
+        dex
+        bne     ir_beep_gap
+        ldx     #0x0600
+ir_beep_long:
+        ldaa    *0x08
+        anda    #0x1F           ; Keep control bits, not status flags
+        eora    #0x01           ; Toggle OLVL
+        staa    *0x08
+        ldaa    *0x08           ; Read TCSR before writing OCR to clear old OCF
+        ldd     *0x09           ; Read free-running counter
+        addd    #0x0800         ; Schedule next compare
+        std     *0x0B           ; Write OCR high then low
+ir_wait_long:
+        ldaa    *0x08
+        bita    #0x40           ; OCF (not input capture)
+        beq     ir_wait_long
+        dex
+        bne     ir_beep_long
+        ldx     #0x0400
+ir_beep_pause:
+        ldaa    *0x08
+        anda    #0x1E           ; Keep control bits; OLVL = 0
+        staa    *0x08
+        ldaa    *0x08           ; Read TCSR before writing OCR to clear old OCF
+        ldd     *0x09           ; Read free-running counter
+        addd    #0x0800         ; Schedule next compare
+        std     *0x0B           ; Write OCR high then low
+ir_wait_pause:
+        ldaa    *0x08
+        bita    #0x40           ; OCF (not input capture)
+        beq     ir_wait_pause
+        dex
+        bne     ir_beep_pause
+        jmp     intram_failed
+
+; v1.1.2: corrected timer/speaker routines (wait for OCF, not ICF).
 chirp:
         ldx     #0x00F0
 chirp_loop:
         ldaa    *0x08
-        eora    #0x01
+        anda    #0x1F           ; Keep control bits, not status flags
+        eora    #0x01           ; Toggle OLVL
         staa    *0x08
         jsr     timer_tick
         dex
@@ -512,7 +697,8 @@ long_chirp:
         ldx     #0x0600
 long_chirp_loop:
         ldaa    *0x08
-        eora    #0x01
+        anda    #0x1F           ; Keep control bits, not status flags
+        eora    #0x01           ; Toggle OLVL
         staa    *0x08
         jsr     timer_tick
         dex
@@ -537,18 +723,19 @@ long_loop:
 
 quiet_tick:
         ldaa    *0x08
-        anda    #0xFE
+        anda    #0x1E           ; Keep control bits; OLVL = 0
         staa    *0x08
         jsr     timer_tick
         rts
 
 timer_tick:
-        ldd     *0x09
-        addd    #0x0800
-        std     *0x0B
+        ldaa    *0x08           ; Read TCSR before writing OCR to clear old OCF
+        ldd     *0x09           ; Read free-running counter
+        addd    #0x0800         ; Schedule next compare
+        std     *0x0B           ; Write OCR high then low
 wait_ocf:
         ldaa    *0x08
-        bita    #0x40
+        bita    #0x40           ; OCF (not input capture)
         beq     wait_ocf
         rts
 

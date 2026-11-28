@@ -1,54 +1,30 @@
-# Torch Triple X DiagROM
+# TorchDiagROM v1.2.2 — extended motherboard and Limpet RAM scans
 
-A standalone diagnostic ROM for the 1980s Torch Triple X computer.
+Based on **v1.2.1**. The four 16-bit bus-probe phases at `$100000` remain unchanged.
 
-TorchDiagROM replaces the original Caretaker firmware with independently developed diagnostic software for the Hitachi HD6303 service processor and Motorola 68010 main processor.
+## New behaviour
 
-Unlike the original startup sequence, TorchDiagROM can test the machine's main memory while executing entirely from video RAM. This allows it to detect memory faults that might otherwise prevent the computer from booting.
+- A normal **data mismatch** does **not** stop the full 1 MB main DRAM test. The two 32-bit fill/verify patterns and walking-one tests all complete, including after errors.
+- Each memory region gets a 32-bit count of failed comparisons and a combined 32-bit XOR mask. In the display's lower region, `MAIN ERR $xxxxxxxx XOR $xxxxxxxx` and `LIMP ERR $xxxxxxxx XOR $xxxxxxxx` show the counts and masks.
+- The detailed `FAULT ADDRESS/EXPECTED/ACTUAL/XOR MASK` fields show the **first** failing longword in the main test (or the Limpet test if main had no errors). Additional failures are summarised by count and combined mask, not individually listed.
+- The main RAM test is followed by the Limpet test **even if main RAM produced data errors**. Both statuses display independently.
+- A hardware **bus error** still immediately invokes the existing bus-error handler. A *hung* bus cycle still triggers the HD6303 watchdog. These cannot be safely continued using the same logic as ordinary readback mismatches.
+- A changing heartbeat is retained during all 4 KB memory blocks.
+- Existing early HD6303 RAM and VRAM tests, CRTC and palette setup, VRAM-host bootstrap and beep codes remain unchanged.
 
-## Features — v0.9
-
-- Independent HD6303 startup and hardware diagnostics
-- 64 KB video RAM testing
-- 68010 bootstrap loaded and executed from video RAM
-- Full 1 MB main RAM testing
-- Additional 1 MB Limpet expansion RAM testing
-- Memory fault reporting, including address, expected value, actual value and XOR mask
-- 68010 bus-error detection
-- Audible diagnostic beep codes
-- Original Torch bitmap font
-- Pale-green-on-black diagnostic display with configurable palette
-
-## Building
-
-The project uses:
-
-- ASxxxx (`as6801`) for HD6303 assembly
-- VASM (`vasmm68k_mot`) for 68010 assembly
-- Python 3 for ROM generation
-- GNU Make for the build process
-
-Build with:
+## Build
 
 ```bash
 make clean
 make
 ```
 
-See the included build documentation for input files and toolchain requirements.
+Output: `build/torchdiag_6303_extended_scan_v122.rom` (must be exactly 16,384 bytes).
 
-## Testing
+Now tested on real hardware and confirmed working.
 
-Development and testing have been carried out using the [Torch Triple X Emulator](https://github.com/Crashedfiesta/torch-triple-x-emulator).
+## Interpret results
 
-The emulator includes optional fault-injection facilities for testing VRAM, main DRAM, Limpet expansion RAM and bus errors.
+For D10, XOR `$04000400` means the same 16-bit data-bus bit failed in each of the two 16-bit transfers of a 32-bit longword, possibly at different points in the sweep. Additional nonzero bits in the combined mask indicate other bit positions have also failed somewhere in that region. Counts reflect **failed comparisons**, not unique locations.
 
-## Hardware status
-
-Version 0.9 has been tested successfully in the emulator with healthy and deliberately faulty memory configurations.
-
-**Operation on original Torch Triple X hardware has not yet been validated.**
-
-## Project status
-
-Experimental retrocomputing and hardware diagnostic project. Further development will focus on hardware compatibility, additional diagnostics and testing on a physical Torch Triple X.
+This is a **destructive** RAM test. Other than the probe at `$100000`, all test accesses remain within the two 1 MB RAM regions.

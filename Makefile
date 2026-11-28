@@ -1,7 +1,7 @@
 AS6801 ?= as6801
 VASM ?= vasmm68k_mot
 PYTHON ?= python3
-OUT := build/torchdiag_6303_pale_green_v09.rom
+OUT := build/torchdiag_6303_extended_scan_v122.rom
 .PHONY: all clean
 all: $(OUT)
 build/standalone6303.lst: src/standalone6303.asm
