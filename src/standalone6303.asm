@@ -1,20 +1,24 @@
-        .module torchdiag_v121_databus
+        .module torchdiag_v170
         .hd6303
         .area CODE (ABS)
         .org 0xC000
 
-        ; --- TorchDiagROM v1.2.1 colour configuration ---
+        ; --- TorchDiagROM v1.7.0 colour configuration ---
         ; Physical palette uses inverted RGB332 (see video.c).
         ; Colour 0 = background; colour 3 = font renderer foreground.
         ; Green $41 -> RGB #B6FFAA in the emulator's RGB332 conversion.
 PAL_BACKGROUND .equ 0xFF       ; black
 PAL_TEXT       .equ 0x41       ; pale mint green
-PAL_UNUSED     .equ 0xFF       ; other two indices black
+PAL_YELLOW     .equ 0x03       ; colour 2, inverted RGB332
+PAL_EARLY      .equ 0x41       ; same mint green as text
+PAL_BLUE       .equ 0xB4       ; inverted RGB332: blue (RGB #4949FF)
+PAL_RED        .equ 0x1F       ; inverted RGB332: red
 
 
-; TorchDiagROM v0.0.7b: VRAM test, beeps, 68010 VRAM bootstrap.
+; TorchDiagROM v1.7.0 candidate: VRAM test, beeps, 68010 VRAM bootstrap.
+; ROM payload layout: D000-E7FF host code, E800-EAFF font, EB00-EB0B vectors.
 ; Releases the 68010 after VRAM PASS; the 68010 then tests main DRAM. This is
-; destructive to video RAM, and intended for emulator testing only.
+; destructive to video RAM and main RAM; validate in emulator first.
 ;
 ; 6303 VRAM window $4000..$BFFF maps 32K bank 0 or 1,
 ; chosen by port 1 output-latch bit 2 (P1.2).
@@ -46,6 +50,26 @@ reset:
         .byte   0x7F,0x00,0x03  ; CLR $0003 (extended)
         ldaa    #0x02
         staa    *0x08           ; Timer control, match Caretaker
+
+        ; v1.7.0: earliest visual checkpoint, no RAM or stack required.
+        ; All sixteen physical palette entries are identical, even with random VRAM.
+        ldaa    #PAL_EARLY
+        ldx     #0x0500
+early_palette_next:
+        staa    0,x
+        inx
+        cpx     #0x0510
+        bne     early_palette_next
+        ldx     #crtc_values
+        clrb
+boot_crtc_next:
+        stab    0x0400
+        ldaa    0,x
+        staa    0x0401
+        inx
+        incb
+        cmpb    #0x10
+        bne     boot_crtc_next
 
         ; v1.1.2: no stack, subroutine calls or RAM scratch until POST passes.
         ; Test all 128 internal RAM bytes, including the future stack.
@@ -201,34 +225,28 @@ passed:
         jmp     stage2
 
 failed:
-        ; ONE long tone, pause, repeat = VRAM FAIL.
+        ; LONG, SHORT, repeat = VRAM FAIL (distinct from internal RAM).
         ; Does NOT attempt to release the 68010.
+        ldaa    #PAL_RED
+        jsr     solid_palette
+vram_fail_loop:
         jsr     long_chirp
+        jsr     short_gap
+        jsr     chirp
         jsr     long_gap
-        bra     failed
+        bra     vram_fail_loop
 
 ; All VRAM tests have passed. Announce that fact ONCE, independently of
 ; whether the host CPU can start. The 6303 is still running from EPROM.
 stage2:
-        jsr     chirp
-        jsr     short_gap
+        ldaa    #PAL_BLUE
+        jsr     solid_palette
         jsr     chirp
         jsr     long_gap
 
-        ; v1.0: program the 6845 with Caretaker's working display timing.
-        ; Do this only after VRAM PASS, preserving beep-only diagnosis if
-        ; the early video memory test fails. HD6303 still holds 68010 reset.
-        jsr     crtc_init
-
-        ; Explicitly initialise palette RAM via the HD6303.
-        ; Keep the v0.9 pale-green-on-black display unchanged.
-        ldaa    #PAL_BACKGROUND
-        staa    0x0500         ; pixel colour index 0: background
-        ldaa    #PAL_UNUSED
-        staa    0x0501         ; pixel index 1
-        staa    0x0502         ; pixel index 2
-        ldaa    #PAL_TEXT
-        staa    0x0503         ; pixel index 3: text foreground
+        jsr     video_post      ; one-shot visual tests, host still held reset
+        ldaa    #PAL_BLUE
+        jsr     solid_palette
 
         ; Clear display VRAM BEFORE installing 68010 code.
         ; This is destructive but safe here: the 6303 executes from EPROM.
@@ -250,8 +268,9 @@ stage2:
         staa    0x4300
         staa    0x4301
         staa    0x4302          ; 68010 progress heartbeat
+        staa    0x4303          ; execution stage mailbox
 
-        ; Copy 68010 executable code into tested bank-1 VRAM $8000-$87FF.
+        ; Copy 68010 executable code into tested bank-1 VRAM $8000-$97FF.
         ; The code is not loaded into the active visible text rows.
         ldaa    #0x1E              ; select bank 1, hold host reset
         staa    *0x02
@@ -259,7 +278,7 @@ stage2:
         stx     *0x8B
         ldx     #0x4000            ; bank 1 window -> physical $8000
         stx     *0x89
-        ldaa    #0x08              ; 8 pages = 2048 bytes
+        ldaa    #0x18              ; 24 pages = 6144 bytes
         staa    *0x8E
         jsr     copy_pages
 
@@ -267,38 +286,38 @@ stage2:
         stx     *0x8B
         ldx     #0x4000
         stx     *0x89
-        ldaa    #0x08
+        ldaa    #0x18
         staa    *0x8E
         jsr     verify_pages
 
         ; Original Torch font: 95 glyphs * 8 bytes = 760 bytes.
-        ; Copy padded 768 bytes to physical VRAM $9000-$92FF.
-        ldx     #0xD800
+        ; Copy padded 768 bytes to physical VRAM $F800-$FAFF.
+        ldx     #0xE800
         stx     *0x8B
-        ldx     #0x5000
+        ldx     #0xB800
         stx     *0x89
         ldaa    #0x03
         staa    *0x8E
         jsr     copy_pages
-        ldx     #0xD800
+        ldx     #0xE800
         stx     *0x8B
-        ldx     #0x5000
+        ldx     #0xB800
         stx     *0x89
         ldaa    #0x03
         staa    *0x8E
         jsr     verify_pages
 
         ; Reset vectors must be visible to the 68010 at physical $0000.
-        ; Copy 12 bytes from ROM $DB00 into bank-0 VRAM $0000..$000B.
+        ; Copy 12 bytes from ROM $EB00 into bank-0 VRAM $0000..$000B.
         ldaa    #0x1A              ; bank 0, host STILL held reset
         staa    *0x02
-        ldx     #0xDB00
+        ldx     #0xEB00
         stx     *0x8B
         ldx     #0x4000
         stx     *0x89
         ldab    #0x0C
         jsr     copy_bytes
-        ldx     #0xDB00
+        ldx     #0xEB00
         stx     *0x8B
         ldx     #0x4000
         stx     *0x89
@@ -313,6 +332,10 @@ stage2:
         ldaa    #0x0F
         staa    0x43F0
         ldaa    0x43F0          ; emulator switches to framebuffer mode on READ
+
+        ; Passive ACIA status sample (no reset, data read or transmission).
+        ldaa    0x0200
+        staa    0x4339          ; physical $0339, diagnostic mailbox
 
         ; P1.3 1 -> 0 releases the 68010, bank remains zero.
         ldaa    #0x12
@@ -329,6 +352,9 @@ wait_host:
         bne     wait_host
 
 host_timeout:
+        ldaa    #PAL_RED
+        jsr     solid_palette
+host_timeout_loop:
         ; LONG, SHORT, SHORT = 68010 has not acknowledged.
         ; Loop final stage only (VRAM PASS chirps were played once).
         jsr     long_chirp
@@ -337,32 +363,32 @@ host_timeout:
         jsr     short_gap
         jsr     chirp
         jsr     long_gap
-        bra     host_timeout
+        bra     host_timeout_loop
 
 host_ack:
-        ; THREE short chirps ONCE = 68010 has executed in VRAM.
-        jsr     chirp
-        jsr     short_gap
-        jsr     chirp
-        jsr     short_gap
+        ; Host acknowledged: reveal normal text and announce once.
+        jsr     text_palette
         jsr     chirp
         jsr     long_gap
 
-        ; $4301 remains zero while the 68010 tests RAM.
-        ; The delay while sounding the three chirps is ample for the
-        ; tiny 68010 test in normal operation, but also poll safely.
-        .byte   0x7F,0x00,0x8D ; CLR $008D (extended), last progress
+        ; One fourth success beep per boot; every completed host sweep
+        ; receives a pause acknowledgement from the SP.
+        clra
+        staa    *0x8F           ; fourth success chirp has not occurred
+ram_wait_restart:
+        ldaa    0x4302
+        staa    *0x8D
         ldx     #0xFFFF
 wait_ram:
         ldaa    0x4301
-        cmpa    #0x5A       ; completed, all checks passed
+        cmpa    #0x5A
         beq     ram_pass
-        cmpa    #0xE1       ; memory data mismatch
+        cmpa    #0xE1
         beq     ram_data_fail
-        cmpa    #0xE2       ; 68010 bus-error exception
+        cmpa    #0xE2
         beq     ram_bus_fail
-        ; The 1 MB test takes considerably longer than the old 4 KB
-        ; test. A changing progress byte resets the timeout watchdog.
+        cmpa    #0xE4           ; unexpected, unrecoverable host exception
+        beq     ram_fatal_bus
         ldaa    0x4302
         cmpa    *0x8D
         beq     ram_no_progress
@@ -373,38 +399,81 @@ ram_no_progress:
         dex
         bne     wait_ram
         jmp     ram_timeout
-
 ram_pass:
-        ; FOUR short beeps repeating = full 1 MB DRAM PASS.
+        ldaa    *0x8F
+        bne     ram_pause
+        ldaa    #1
+        staa    *0x8F
         jsr     chirp
-        jsr     short_gap
-        jsr     chirp
-        jsr     short_gap
-        jsr     chirp
-        jsr     short_gap
-        jsr     chirp
-        jsr     long_gap
-        bra     ram_pass
-
+        bra     ram_pause
 ram_data_fail:
-        ; TWO long beeps repeating = RAM readback mismatch.
+        ; One LL sequence per failed sweep. Further failures will sound
+        ; on the next sweep, not trap the diagnostic in a beep loop.
         jsr     long_chirp
         jsr     short_gap
         jsr     long_chirp
-        jsr     long_gap
-        bra     ram_data_fail
-
+        bra     ram_pause
 ram_bus_fail:
-        ; TWO long, one short = bus error on RAM access.
+        jsr     bus_beep
+        bra     ram_pause
+ram_fatal_bus:
+        jsr     bus_beep
+        jsr     long_gap
+        bra     ram_fatal_bus
+bus_beep:
         jsr     long_chirp
         jsr     short_gap
         jsr     long_chirp
         jsr     short_gap
         jsr     chirp
+        rts
+ram_pause:
+        ; ICF is latched by CRTC VSYNC. Discard stale capture, then wait
+        ; for 100 new frames (~2 s at 50 Hz), keeping finished display.
+        ; Bounded polling avoids a permanent hang if VSYNC is absent.
+        ldaa    *0x08
+        ldaa    *0x0D
+        ldaa    *0x0E
+        ldab    #100
+pause_frame:
+        ldx     #0xFFFF
+pause_wait:
+        ldaa    *0x08
+        bita    #0x80
+        bne     pause_edge
+        dex
+        bne     pause_wait
+        ; If the video timing fails, fall back to timer-based quiet gaps.
         jsr     long_gap
-        bra     ram_bus_fail
+        jsr     long_gap
+        jsr     long_gap
+        jsr     long_gap
+        bra     pause_done
+pause_edge:
+        ldaa    *0x0D
+        ldaa    *0x0E
+        decb
+        bne     pause_frame
+pause_done:
+        jsr     text_palette    ; restore known palette before next sweep
+        clra
+        staa    0x4301           ; release host into next sweep
+        jmp     ram_wait_restart
 
 ram_timeout:
+        ; Distinguish execution-region timeouts
+        ; with a solid palette colour if the CPU cannot continue at all.
+        ldaa    0x4303
+        beq     ram_timeout_loop
+        cmpa    #4
+        bhs     exec_timeout_limpet
+        ldaa    #0x1C           ; magenta: main execution test stalled
+        bra     exec_timeout_colour
+exec_timeout_limpet:
+        ldaa    #0xE0           ; cyan: Limpet execution test stalled
+exec_timeout_colour:
+        jsr     solid_palette
+ram_timeout_loop:
         ; THREE long beeps = 68010 acknowledged but never finished RAM test.
         jsr     long_chirp
         jsr     short_gap
@@ -412,7 +481,7 @@ ram_timeout:
         jsr     short_gap
         jsr     long_chirp
         jsr     long_gap
-        bra     ram_timeout
+        bra     ram_timeout_loop
 
 ; ROM->VRAM copy: *$8B ROM source, *$89 window destination,
 ; *$8E page count, selected bank is already set. 6303 executes ROM.
@@ -574,24 +643,46 @@ address_failure:
         rts
 
 ; --------------------------------------------------------------------
-; v1.0: Initial HD6845 CRTC timing, captured from original Caretaker.
+; Initial HD6845 CRTC timing, captured from original Caretaker.
+; solid_palette uses the stack only after internal RAM passes.
 ; 6303 $0400 = register select, $0401 = register data.
 ; The first Caretaker pass uses R1=$5A and R2=$67; it then changes
 ; those to R1=$5C and R2=$68. Use the settled timing here.
 ; R12/R13 and R14/R15 are CRTC address units, not VRAM byte offsets.
 ; Keep all sixteen writes in the original order, including cursor regs.
 ; --------------------------------------------------------------------
-crtc_init:
-        ldx     #crtc_values
-        clrb                     ; R0 .. R15
-crtc_next:
-        stab    0x0400           ; Select 6845 register B
-        ldaa    0,x              ; Load Caretaker's register value
-        staa    0x0401           ; Program 6845 register
+solid_palette:
+        ldx     #0x0500
+solid_palette_next:
+        staa    0,x
         inx
-        incb
-        cmpb    #0x10
-        bne     crtc_next
+        cpx     #0x0510
+        bne     solid_palette_next
+        rts
+
+; Repeat the four logical colours in every group of four physical entries.
+; Low-two-bit addressing is a hypothesis to verify on the real board.
+text_palette:
+        ldaa    #PAL_BACKGROUND
+        staa    0x0500
+        staa    0x0504
+        staa    0x0508
+        staa    0x050C
+        ldaa    #PAL_RED
+        staa    0x0501
+        staa    0x0505
+        staa    0x0509
+        staa    0x050D
+        ldaa    #PAL_YELLOW
+        staa    0x0502
+        staa    0x0506
+        staa    0x050A
+        staa    0x050E
+        ldaa    #PAL_TEXT
+        staa    0x0503
+        staa    0x0507
+        staa    0x050B
+        staa    0x050F
         rts
 
 crtc_values:
@@ -605,17 +696,274 @@ crtc_values:
         .byte   0x22            ; R7  Vertical sync position
         .byte   0x04            ; R8  Mode / interlace / skew
         .byte   0x07            ; R9  Maximum raster address (8 scanlines)
-        .byte   0x00            ; R10 Cursor start
+        .byte   0x20            ; R10 Cursor disabled (mode bits 01)
         .byte   0x00            ; R11 Cursor end
         .byte   0x00            ; R12 Display start high
         .byte   0x01            ; R13 Display start low
         .byte   0x00            ; R14 Cursor high
         .byte   0x01            ; R15 Cursor low
 
+; One-shot visual POST. P1.5/6 select VMODE (00,01,10,11).
+; P1.3 remains asserted throughout; no host program has been copied yet.
+; Scratch $90 mode base, $91 pattern type, $92 bank count,
+; $93:$94 pointer, $95:$96 palette destination. Stack starts at $A9;
+; deepest new nesting <= 10 bytes.
+; CRTC interlace settings are experimental; normal timing restored verbatim.
+video_post:
+        ldaa    #0x1A
+        staa    *0x02
+        staa    *0x90
+        jsr     video_timing
+        ; Solid colours independent of pixel values, all physical entries.
+        ldaa    #PAL_RED
+        jsr     solid_palette
+        jsr     video_hold
+        ldaa    #0xE3           ; full green, inverted RGB332
+        jsr     solid_palette
+        jsr     video_hold
+        ldaa    #0xFC           ; full blue
+        jsr     solid_palette
+        jsr     video_hold
+        clra                    ; full white
+        jsr     solid_palette
+        jsr     video_hold
+        ; Mode 0: four vertical bars, repeated in each 256-byte row.
+        clra
+        staa    *0x91
+        jsr     video_pattern
+        jsr     text_palette
+        jsr     video_hold
+        ; Mode 1: 16 horizontal palette bands, each bank shows eight.
+        ldaa    #PAL_BACKGROUND
+        jsr     solid_palette
+        ldaa    #0x3A
+        staa    *0x90
+        jsr     video_timing
+        ldaa    #1
+        staa    *0x91
+        jsr     video_pattern
+        ldx     #video_palette16
+        stx     *0x93
+        ldx     #0x0500
+video_pal16_next:
+        stx     *0x95
+        ldx     *0x93
+        ldaa    0,x
+        inx
+        stx     *0x93
+        ldx     *0x95
+        staa    0,x
+        inx
+        cpx     #0x0510
+        bne     video_pal16_next
+        jsr     video_hold
+        ; Mode 2: monochrome fine checkerboard (AA/55 alternating rows).
+        ldaa    #PAL_BACKGROUND
+        jsr     solid_palette
+        ldaa    #0x5A
+        staa    *0x90
+        jsr     video_timing
+        ldaa    #2
+        staa    *0x91
+        jsr     video_pattern
+        ; Repeat black/white across all sixteen palette entries.
+        ldx     #0x0500
+video_mono_next:
+        ldaa    #0xFF
+        staa    0,x
+        clra
+        staa    1,x
+        inx
+        inx
+        cpx     #0x0510
+        bne     video_mono_next
+        jsr     video_hold
+        ; Mode 3: four horizontal colour stripes, repeated per bank.
+        ldaa    #PAL_BACKGROUND
+        jsr     solid_palette
+        ldaa    #0x7A
+        staa    *0x90
+        jsr     video_timing
+        ldaa    #3
+        staa    *0x91
+        jsr     video_pattern
+        jsr     text_palette
+        jsr     video_hold
+        ; Restore known good Mode 0 and original CRTC table, bank zero.
+        ldaa    #PAL_BLUE
+        jsr     solid_palette
+        ldaa    #0x1A
+        staa    *0x90
+        staa    *0x02
+        ldx     #crtc_values
+        jsr     video_write_crtc
+        rts
+
+video_timing:
+        ldaa    *0x90
+        staa    *0x02
+        bita    #0x40
+        bne     video_interlace
+        ldx     #video_256_crtc
+        bra     video_write_crtc
+video_interlace:
+        ldx     #video_512_crtc
+video_write_crtc:
+        clrb
+video_crtc_next:
+        stab    0x0400
+        ldaa    0,x
+        staa    0x0401
+        inx
+        incb
+        cmpb    #0x10
+        bne     video_crtc_next
+        rts
+
+; Fill both banks (except legacy BFFF handshake byte). Derive pattern
+; from window address: no dependence on main RAM or host execution.
+video_pattern:
+        clra
+        staa    *0x92
+video_bank_next:
+        ldaa    *0x90
+        ldab    *0x92
+        beq     video_bank_set
+        oraa    #0x04
+video_bank_set:
+        staa    *0x02
+        ldx     #0x4000
+video_pixel_next:
+        stx     *0x93
+        ldaa    *0x91
+        beq     video_vertical
+        cmpa    #1
+        beq     video_sixteen
+        cmpa    #2
+        beq     video_checker
+        ; Mode 3: use row address bits 5..6 for four wide bands.
+        ldaa    *0x93
+        lsra
+        lsra
+        lsra
+        lsra
+        lsra
+        anda    #3
+        bra     video_expand2
+video_vertical:
+        ; 40 bytes per stripe in the nominal 160-byte visible row.
+        ldaa    *0x94
+        cmpa    #40
+        bcs     video_black
+        cmpa    #80
+        bcs     video_redbar
+        cmpa    #120
+        bcs     video_yellowbar
+        ldaa    #0xFF
+        bra     video_pixel_store
+video_black:
+        clra
+        bra     video_pixel_store
+video_redbar:
+        ldaa    #0x55
+        bra     video_pixel_store
+video_yellowbar:
+        ldaa    #0xAA
+        bra     video_pixel_store
+video_sixteen:
+        ; 16 rows per colour, eight per bank. Replicate nibble.
+        ldaa    *0x93
+        lsra
+        lsra
+        lsra
+        lsra
+        anda    #7
+        ldab    *0x92
+        beq     video_nibble
+        oraa    #8
+video_nibble:
+        tab
+        asla
+        asla
+        asla
+        asla
+        aba
+        bra     video_pixel_store
+video_checker:
+        ldaa    *0x93
+        bita    #1
+        beq     video_checker_a
+        ldaa    #0x55
+        bra     video_pixel_store
+video_checker_a:
+        ldaa    #0xAA
+        bra     video_pixel_store
+video_expand2:
+        ; A=0..3 -> 00/55/AA/FF, repeated two-bit pixel.
+        tab
+        asla
+        asla
+        aba
+        tab
+        asla
+        asla
+        asla
+        asla
+        aba
+video_pixel_store:
+        staa    0,x
+        inx
+        cpx     #0xBFFF
+        beq     video_bank_end
+        jmp     video_pixel_next
+video_bank_end:
+        ldaa    *0x92
+        bne     video_pattern_done
+        ldaa    #1
+        staa    *0x92
+        jmp     video_bank_next
+video_pattern_done:
+        ldaa    *0x90
+        staa    *0x02
+        rts
+
+; Fixed elapsed time from existing timer, independent of experimental VSYNC.
+; Four long gaps = 8388608 timer ticks, ~2.1 s at emulator 4 MHz.
+video_hold:
+        jsr     long_gap
+        jsr     long_gap
+        jsr     long_gap
+        jsr     long_gap
+        rts
+
+video_256_crtc:
+        .byte 0x7F,0x50,0x68,0x4C
+        .byte 0x26,0x00,0x20,0x22
+        .byte 0x04,0x07,0x20,0x00
+        .byte 0x00,0x01,0x00,0x01
+video_512_crtc:
+        .byte 0x7F,0x50,0x68,0x4C
+        .byte 0x26,0x00,0x20,0x22
+        .byte 0x07,0x0F,0x20,0x00
+        .byte 0x00,0x01,0x00,0x01
+video_palette16:
+        .byte 0xFF,0x1F,0xE3,0x03
+        .byte 0xFC,0x1C,0xE0,0x00
+        .byte 0x92,0x7F,0xEF,0x73
+        .byte 0xFE,0x7E,0xEE,0x41
+
 ; Internal RAM failure: SHORT, LONG, repeat. No stack or RAM accesses.
 ; Inline the proven timer output-compare sequence; X is the tick count.
 ; IRQs remain masked; host remains held in reset.
 intram_failed:
+        ; No stack: paint red directly before the repeating error code.
+        ldaa    #PAL_RED
+        ldx     #0x0500
+fatal_palette_next:
+        staa    0,x
+        inx
+        cpx     #0x0510
+        bne     fatal_palette_next
         ldx     #0x00F0
 ir_beep_short:
         ldaa    *0x08

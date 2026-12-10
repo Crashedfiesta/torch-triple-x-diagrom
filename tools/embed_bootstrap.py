@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Embed 68010 bank-1 code, original Torch font and reset vectors into 6303 ROM.
-ROM: D000-D7FF = 68010 code, D800-DAFF = font, DB00-DB0B = vectors.
+ROM: D000-E7FF = 68010 code, E800-EAFF = font, EB00-EB0B = vectors.
 SP copies them into separate physical VRAM regions before host release.
 """
 from pathlib import Path
@@ -19,8 +19,8 @@ if len(font)!=760: raise SystemExit('Expected 760 font bytes')
 if font[(ord('A')-32)*8:(ord('A')-32)*8+8].hex()!='183c66667e666600':
     raise SystemExit('Font signature incorrect')
 # VASM -Fbin with .org $0 and .org $8000 should output the gap.
-if not 0x8000 < len(raw) <= 0x8800:
-    raise SystemExit(f'Expected full sparse 68010 image of 0x8001..0x8800 bytes, got 0x{len(raw):X}; check VASM listing/origin')
+if not 0x8000 < len(raw) <= 0x9800:
+    raise SystemExit(f'Expected full sparse 68010 image of 0x8001..0x9800 bytes, got 0x{len(raw):X}; check VASM listing/origin')
 vec=raw[:12]
 if vec[:4]!=bytes.fromhex('0000F7F0'): raise SystemExit('Bad 68010 SSP')
 pc=int.from_bytes(vec[4:8],'big')
@@ -30,11 +30,11 @@ if not (0x8000<=pc<len(raw) and 0x8000<=berr<len(raw)):
 code=raw[0x8000:]
 if any(raw[12:0x8000]):
     raise SystemExit('68010 assembly unexpectedly emitted bytes in reserved gap $000C..$7FFF')
-if any(rom[off:off+size] != b'\xff'*size for off,size in ((0x1000,0x800),(0x1800,0x300),(0x1B00,12))):
-    raise SystemExit('6303 machine code overlaps reserved D000-DB0B payload')
-rom[0x1000:0x1800]=code.ljust(0x800,b'\xff')
-rom[0x1800:0x1B00]=font.ljust(0x300,b'\0')
-rom[0x1B00:0x1B0C]=vec
+if any(rom[off:off+size] != b'\xff'*size for off,size in ((0x1000,0x1800),(0x2800,0x300),(0x2B00,12))):
+    raise SystemExit('6303 machine code overlaps reserved D000-EB0B payload')
+rom[0x1000:0x2800]=code.ljust(0x1800,b'\xff')
+rom[0x2800:0x2B00]=font.ljust(0x300,b'\0')
+rom[0x2B00:0x2B0C]=vec
 if rom[0x3FFE:0x4000] != bytes.fromhex('C000'):
     raise SystemExit('Invalid HD6303 reset vector')
 a.output.parent.mkdir(parents=True,exist_ok=True)
